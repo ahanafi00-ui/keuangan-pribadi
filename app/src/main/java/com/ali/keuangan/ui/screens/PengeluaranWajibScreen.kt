@@ -56,6 +56,7 @@ import com.ali.keuangan.ui.theme.GreenIncome
 import com.ali.keuangan.ui.theme.RedExpense
 import com.ali.keuangan.ui.theme.RedExpenseContainer
 import com.ali.keuangan.util.Formatters
+import com.ali.keuangan.util.ThousandsVisualTransformation
 import com.ali.keuangan.viewmodel.KeuanganViewModel
 import com.ali.keuangan.viewmodel.RecurringExpenseUiState
 
@@ -246,7 +247,9 @@ private fun RecurringExpenseDialog(
                 OutlinedTextField(
                     value = amountText,
                     onValueChange = { amountText = it.filter { c -> c.isDigit() } },
-                    label = { Text("Jumlah (Rp)") },
+                    label = { Text("Jumlah") },
+                    prefix = { Text("Rp ") },
+                    visualTransformation = ThousandsVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth()
                 )

@@ -1,5 +1,9 @@
 package com.ali.keuangan.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -18,11 +22,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.EventRepeat
 import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -32,13 +39,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +68,7 @@ import com.ali.keuangan.ui.theme.GreenIncome
 import com.ali.keuangan.ui.theme.GreenIncomeContainer
 import com.ali.keuangan.ui.theme.RedExpense
 import com.ali.keuangan.ui.theme.RedExpenseContainer
+import com.ali.keuangan.util.BackupManager
 import com.ali.keuangan.util.CsvExporter
 import com.ali.keuangan.util.Formatters
 import com.ali.keuangan.viewmodel.KesehatanKeuanganUiState
@@ -67,8 +80,17 @@ import kotlinx.coroutines.launch
 fun RingkasanScreen(viewModel: KeuanganViewModel) {
     val state by viewModel.ringkasan.collectAsState()
     val kesehatan by viewModel.kesehatanKeuangan.collectAsState()
+    val investments by viewModel.investments.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    val nilaiInvestasi = investments.sumOf { (it.lastPriceIdr ?: 0.0) * it.quantity }
+
+    var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
+    var restoreResultMessage by remember { mutableStateOf<String?>(null) }
+    val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) pendingRestoreUri = uri
+    }
 
     Scaffold(
         topBar = { TopAppBar(title = { Text("Ringkasan") }) }
@@ -95,6 +117,10 @@ fun RingkasanScreen(viewModel: KeuanganViewModel) {
             }
 
             SaldoHeroCard(balance = state.balance)
+
+            if (nilaiInvestasi > 0) {
+                TotalKekayaanCard(saldoKas = state.balance, nilaiInvestasi = nilaiInvestasi)
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                 StatCard(
@@ -173,7 +199,78 @@ fun RingkasanScreen(viewModel: KeuanganViewModel) {
                 Icon(Icons.Filled.Share, contentDescription = null)
                 Text("  Export & Bagikan Backup (CSV)")
             }
+
+            HorizontalDivider()
+
+            Text("Backup & Pemulihan Data Lengkap", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Mencakup semua data (kategori, transaksi, tagihan wajib, investasi) — pakai ini saat pindah HP supaya tidak ada yang hilang.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        val file = viewModel.exportFullBackup()
+                        val intent = BackupManager.shareIntent(context, file)
+                        context.startActivity(Intent.createChooser(intent, "Bagikan backup lengkap"))
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Filled.Backup, contentDescription = null)
+                Text("  Backup Lengkap (JSON)")
+            }
+
+            OutlinedButton(
+                onClick = { restoreLauncher.launch("application/json") },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Filled.Restore, contentDescription = null)
+                Text("  Pulihkan dari Backup")
+            }
         }
+    }
+
+    pendingRestoreUri?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { pendingRestoreUri = null },
+            title = { Text("Pulihkan data?") },
+            text = {
+                Text(
+                    "Ini akan MENGGANTI semua data yang ada saat ini (transaksi, kategori, tagihan wajib, investasi) dengan isi file backup yang dipilih. Tindakan ini tidak bisa dibatalkan. Lanjutkan?"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val selectedUri = uri
+                    pendingRestoreUri = null
+                    scope.launch {
+                        val result = viewModel.restoreFullBackup(selectedUri)
+                        restoreResultMessage = if (result.isSuccess) {
+                            "Data berhasil dipulihkan dari backup."
+                        } else {
+                            "Gagal memulihkan data: ${result.exceptionOrNull()?.message ?: "file tidak valid"}"
+                        }
+                    }
+                }) { Text("Ya, Ganti Semua Data") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRestoreUri = null }) { Text("Batal") }
+            }
+        )
+    }
+
+    restoreResultMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { restoreResultMessage = null },
+            title = { Text("Pemulihan Data") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = { restoreResultMessage = null }) { Text("OK") }
+            }
+        )
     }
 }
 
@@ -204,6 +301,39 @@ private fun SaldoHeroCard(balance: Long) {
                 style = MaterialTheme.typography.headlineLarge,
                 color = Color.White,
                 modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Total kekayaan = saldo kas + nilai investasi, ditampilkan berdampingan dengan jelas —
+ * sengaja TIDAK digabung ke kartu Saldo supaya kesehatan arus kas (yang berbasis uang cair)
+ * tidak terdistorsi oleh naik-turunnya harga investasi.
+ */
+@Composable
+private fun TotalKekayaanCard(saldoKas: Long, nilaiInvestasi: Double) {
+    val total = saldoKas + nilaiInvestasi
+    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Total Kekayaan (estimasi)", style = MaterialTheme.typography.titleMedium)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Saldo kas", style = MaterialTheme.typography.bodyMedium)
+                Text(Formatters.rupiah(saldoKas), style = MaterialTheme.typography.bodyMedium)
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Nilai investasi", style = MaterialTheme.typography.bodyMedium)
+                Text(Formatters.rupiah(nilaiInvestasi), style = MaterialTheme.typography.bodyMedium)
+            }
+            HorizontalDivider()
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Total", style = MaterialTheme.typography.titleMedium)
+                Text(Formatters.rupiah(total), style = MaterialTheme.typography.titleMedium)
+            }
+            Text(
+                "Nilai investasi belum tentu cair & bisa berubah ikut harga pasar — angka total ini cuma estimasi kekayaan, bukan uang yang siap dipakai.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -334,12 +464,24 @@ private fun KesehatanKeuanganCard(kesehatan: KesehatanKeuanganUiState, expenseBu
                     style = MaterialTheme.typography.bodyMedium,
                     color = RedExpense
                 )
+                Text(
+                    "Kondisi kas sedang tidak stabil. Pertimbangkan kurangi atau tunda dulu kontribusi investasi baru sampai arus kas membaik — hindari menjual investasi yang sudah dimiliki hanya karena tekanan kas bulan ini, karena itu keputusan yang sebaiknya dipikirkan matang, bukan reaksi mendadak.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             } else {
                 Text(
                     "✅ Tagihan wajib masih dalam batas aman. Setelah tagihan, disarankan tabung ${Formatters.rupiah(kesehatan.tabunganSehat)} tiap bulan.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = GreenIncome
                 )
+                if (kesehatan.tabunganSehat > 0) {
+                    Text(
+                        "Kondisi keuangan sehat dengan dana lebih ${Formatters.rupiah(kesehatan.tabunganSehat)} — ini waktu yang baik untuk mulai membeli atau menambah investasi sesuai rencana Anda.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }

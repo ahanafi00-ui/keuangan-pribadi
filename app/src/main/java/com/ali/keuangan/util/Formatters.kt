@@ -11,10 +11,30 @@ object Formatters {
             maximumFractionDigits = 0
         }
 
+    private val rupiahPreciseFormat: NumberFormat =
+        NumberFormat.getCurrencyInstance(Locale("in", "ID")).apply {
+            maximumFractionDigits = 2
+        }
+
     private val dateFormat = SimpleDateFormat("dd MMM yyyy", Locale("in", "ID"))
     private val dateTimeFormat = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("in", "ID"))
 
     fun rupiah(amount: Long): String = rupiahFormat.format(amount)
+
+    /** Untuk harga yang bisa berupa pecahan (kurs, harga per gram, dsb). */
+    fun rupiah(amount: Double): String = rupiahPreciseFormat.format(amount)
+
+    /** Waktu relatif singkat, misal "5 menit lalu" / "2 jam lalu" / "3 hari lalu". */
+    fun relativeTime(epochMillis: Long): String {
+        val diffMs = System.currentTimeMillis() - epochMillis
+        val minutes = diffMs / 60_000
+        return when {
+            minutes < 1 -> "baru saja"
+            minutes < 60 -> "$minutes menit lalu"
+            minutes < 60 * 24 -> "${minutes / 60} jam lalu"
+            else -> "${minutes / (60 * 24)} hari lalu"
+        }
+    }
 
     fun date(epochMillis: Long): String = dateFormat.format(epochMillis)
 

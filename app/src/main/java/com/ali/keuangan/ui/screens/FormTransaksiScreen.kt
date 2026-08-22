@@ -22,6 +22,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -42,7 +43,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.ali.keuangan.data.TransactionType
+import com.ali.keuangan.ui.theme.GreenIncome
+import com.ali.keuangan.ui.theme.GreenIncomeContainer
+import com.ali.keuangan.ui.theme.RedExpense
+import com.ali.keuangan.ui.theme.RedExpenseContainer
 import com.ali.keuangan.util.Formatters
+import com.ali.keuangan.util.ThousandsVisualTransformation
 import com.ali.keuangan.viewmodel.KeuanganViewModel
 import java.util.Calendar
 
@@ -105,16 +111,27 @@ fun FormTransaksiScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            val typeColor = if (type == TransactionType.PENGELUARAN) RedExpense else GreenIncome
+            val typeContainerColor = if (type == TransactionType.PENGELUARAN) RedExpenseContainer else GreenIncomeContainer
+
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SegmentedButton(
                     selected = type == TransactionType.PENGELUARAN,
                     onClick = { type = TransactionType.PENGELUARAN },
-                    shape = SegmentedButtonDefaults.itemShape(0, 2)
+                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                    colors = SegmentedButtonDefaults.colors(
+                        activeContainerColor = RedExpenseContainer,
+                        activeContentColor = RedExpense
+                    )
                 ) { Text("Pengeluaran") }
                 SegmentedButton(
                     selected = type == TransactionType.PEMASUKAN,
                     onClick = { type = TransactionType.PEMASUKAN },
-                    shape = SegmentedButtonDefaults.itemShape(1, 2)
+                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                    colors = SegmentedButtonDefaults.colors(
+                        activeContainerColor = GreenIncomeContainer,
+                        activeContentColor = GreenIncome
+                    )
                 ) { Text("Pemasukan") }
             }
 
@@ -126,9 +143,16 @@ fun FormTransaksiScreen(
                 },
                 label = { Text("Jumlah") },
                 prefix = { Text("Rp ") },
+                visualTransformation = ThousandsVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 isError = amountError != null,
                 supportingText = { amountError?.let { Text(it) } },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = typeColor,
+                    focusedLabelColor = typeColor,
+                    cursorColor = typeColor,
+                    focusedContainerColor = typeContainerColor.copy(alpha = 0.25f)
+                ),
                 modifier = Modifier.fillMaxWidth()
             )
 

@@ -1,17 +1,22 @@
 package com.ali.keuangan.viewmodel
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ali.keuangan.data.AppDatabase
+import com.ali.keuangan.data.AssetType
 import com.ali.keuangan.data.Category
 import com.ali.keuangan.data.CategoryTotal
+import com.ali.keuangan.data.Investment
 import com.ali.keuangan.data.RecurringExpense
 import com.ali.keuangan.data.Transaction
 import com.ali.keuangan.data.TransactionType
 import com.ali.keuangan.data.TransactionWithCategory
+import com.ali.keuangan.util.BackupManager
 import com.ali.keuangan.util.CsvExporter
 import com.ali.keuangan.util.Formatters
+import com.ali.keuangan.util.PriceFetcher
 import java.io.File
 import java.util.Calendar
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +71,7 @@ class KeuanganViewModel(application: Application) : AndroidViewModel(application
     private val transactionDao = db.transactionDao()
     private val categoryDao = db.categoryDao()
     private val recurringExpenseDao = db.recurringExpenseDao()
+    private val investmentDao = db.investmentDao()
 
     val categories: StateFlow<List<Category>> = categoryDao.getAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -75,6 +81,15 @@ class KeuanganViewModel(application: Application) : AndroidViewModel(application
 
     val recurringExpenses: StateFlow<List<RecurringExpense>> = recurringExpenseDao.getAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val investments: StateFlow<List<Investment>> = investmentDao.getAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _investmentError = MutableStateFlow<String?>(null)
+    val investmentError: StateFlow<String?> = _investmentError
+
+    private val _refreshingInvestmentIds = MutableStateFlow<Set<Long>>(emptySet())
+    val refreshingInvestmentIds: StateFlow<Set<Long>> = _refreshingInvestmentIds
 
     val pengeluaranWajib: StateFlow<List<RecurringExpenseUiState>> = combine(
         recurringExpenses,
@@ -303,10 +318,105 @@ class KeuanganViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun addInvestment(name: String, type: AssetType, symbol: String, quantity: Double) {
+        val trimmedName = name.trim()
+        val trimmedSymbol = symbol.trim()
+        if (trimmedName.isEmpty()) return
+        viewModelScope.launch {
+            val id = investmentDao.insert(
+                Investment(name = trimmedName, type = type, symbol = trimmedSymbol, quantity = quantity)
+            )
+            if (id > 0) {
+                refreshInvestmentPrice(
+                    Investment(id = id, name = trimmedName, type = type, symbol = trimmedSymbol, quantity = quantity)
+                )
+            }
+        }
+    }
+
+    fun updateInvestment(item: Investment, name: String, type: AssetType, symbol: String, quantity: Double) {
+        val trimmedName = name.trim()
+        val trimmedSymbol = symbol.trim()
+        if (trimmedName.isEmpty()) return
+        viewModelScope.launch {
+            val updated = item.copy(name = trimmedName, type = type, symbol = trimmedSymbol, quantity = quantity)
+            investmentDao.update(updated)
+            if (type != item.type || symbol != item.symbol) {
+                // Kode/jenisnya berubah, harga lama sudah tidak relevan — ambil ulang.
+                refreshInvestmentPrice(updated)
+            }
+        }
+    }
+
+    fun deleteInvestment(item: Investment) {
+        viewModelScope.launch { investmentDao.delete(item) }
+    }
+
+    /** Ambil ulang harga satu investasi dari API publik. Gagal = tampilkan pesan, harga lama tetap disimpan. */
+    fun refreshInvestmentPrice(item: Investment) {
+        viewModelScope.launch {
+            _refreshingInvestmentIds.update { it + item.id }
+            val result = PriceFetcher.fetch(item)
+            result.onSuccess { price ->
+                investmentDao.update(
+                    item.copy(
+                        lastPriceIdr = price.priceIdr,
+                        lastChangePercent = price.changePercent,
+                        lastUpdated = System.currentTimeMillis()
+                    )
+                )
+            }.onFailure { e ->
+                _investmentError.value = "Gagal ambil harga \"${item.name}\": ${e.message ?: "cek koneksi internet"}"
+            }
+            _refreshingInvestmentIds.update { it - item.id }
+        }
+    }
+
+    fun refreshAllInvestments() {
+        investments.value.forEach { refreshInvestmentPrice(it) }
+    }
+
+    fun clearInvestmentError() {
+        _investmentError.value = null
+    }
+
     /** Export semua transaksi ke CSV di penyimpanan internal, kembalikan file-nya. */
     suspend fun exportCsv(): File = withContext(Dispatchers.IO) {
         val allTransactions = transactionDao.getAllForExport()
         val allCategories = categoryDao.getAllOnce()
         CsvExporter.export(getApplication(), allTransactions, allCategories)
+    }
+
+    /**
+     * Backup LENGKAP (kategori, transaksi, tagihan wajib, investasi) ke satu file JSON —
+     * dipakai untuk pindah HP tanpa kehilangan data, beda dari export CSV yang cuma transaksi.
+     */
+    suspend fun exportFullBackup(): File = withContext(Dispatchers.IO) {
+        BackupManager.export(
+            context = getApplication(),
+            categories = categories.value,
+            transactions = transactions.value.map { it.transaction },
+            recurringExpenses = recurringExpenses.value,
+            investments = investments.value
+        )
+    }
+
+    /**
+     * Pulihkan dari file backup JSON. MENGGANTI semua data yang ada saat ini — pastikan
+     * pemanggil sudah minta konfirmasi ke pengguna sebelum memanggil ini.
+     */
+    suspend fun restoreFullBackup(uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val jsonText = BackupManager.readText(getApplication(), uri)
+            val content = BackupManager.parse(jsonText)
+            db.clearAllTables()
+            content.categories.forEach { categoryDao.insert(it) }
+            content.recurringExpenses.forEach { recurringExpenseDao.insert(it) }
+            content.transactions.forEach { transactionDao.insert(it) }
+            content.investments.forEach { investmentDao.insert(it) }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 }
